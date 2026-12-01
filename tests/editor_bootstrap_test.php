@@ -37,6 +37,11 @@ final class editor_bootstrap_test extends \basic_testcase {
         $source = file_get_contents($CFG->dirroot . '/mod/exescorm/editor/index.php');
 
         $this->assertIsString($source);
-        $this->assertDoesNotMatchRegularExpression('/serviceWorker\s*\.\s*register\s*=/', $source);
+        // Assignment (not comparison), bracket access, defineProperty or a
+        // prototype patch would all replace the registration.
+        $override = '/serviceWorker\s*(?:\.\s*register|\[\s*["\']register["\']\s*\])\s*=(?!=)'
+            . '|defineProperty\s*\([^,]*,\s*["\']register["\']'
+            . '|ServiceWorkerContainer\s*\.\s*prototype/';
+        $this->assertDoesNotMatchRegularExpression($override, $source);
     }
 }

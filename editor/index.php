@@ -223,17 +223,18 @@ $configscript = <<<EOT
         }
     })();
 
-    // The static editor's ResourceFetcher rejects on missing CSS / iDevice
-    // resources, which surfaces as an "Uncaught (in promise)" that aborts
-    // the Yjs theme bind and leaves the editor unresponsive. WP and Omeka-S
-    // ship the same workaround: swallow 404s on .css / idevices URLs and
-    // return an empty stylesheet so the editor keeps booting.
     // navigator.serviceWorker.register is deliberately left untouched: the
     // editor serves its new-tab (fullscreen) preview only through its
     // preview-sw.js, and a stubbed registration left that button dead
     // (exelearning/exelearning issue 2774). Where the worker cannot register
     // (e.g. moodle-playground) the editor catches the rejection and falls
     // back to the blob: preview on its own.
+
+    // The static editor's ResourceFetcher rejects on missing CSS / iDevice
+    // resources, which surfaces as an "Uncaught (in promise)" that aborts
+    // the Yjs theme bind and leaves the editor unresponsive. WP and Omeka-S
+    // ship the same workaround: swallow 404s on .css / idevices URLs and
+    // return an empty stylesheet so the editor keeps booting.
     (function() {
         var originalFetch = window.fetch;
         if (originalFetch) {
