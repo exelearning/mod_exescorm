@@ -396,12 +396,7 @@ M.mod_exescorm.init = function(Y, nav_display, navposition_left, navposition_top
                 exescorm_toc_node.setStyle('width', (maxwidth - 50));
             }
 
-            let layout = document.querySelector('#exescorm_layout');
-            let iFrame = document.querySelector('#exescorm_object');
-            if (iFrame.contentWindow.document.body && layout) {
-                iFrame.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
-                layout.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
-            }
+            exescorm_resize();
         };
 
 
@@ -1030,9 +1025,15 @@ M.mod_exescorm.connectPrereqCallback = {
 var exescorm_resize = function() {
     let iFrame = document.querySelector('#exescorm_object');
     let layout = document.querySelector('#exescorm_layout');
-    if (iFrame.contentWindow.document.body && layout) {
-        iFrame.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
-        layout.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
+    if (iFrame && iFrame.contentWindow.document.body && layout) {
+        // Remember the scroll position: shrinking the iframe can clamp it.
+        const winY = window.scrollY;
+        // Shrink first so content sized with vh units (sticky footers) cannot feed back into the measure.
+        iFrame.style.height = '0px';
+        const height = (iFrame.contentWindow.document.documentElement.scrollHeight + 50) + 'px';
+        iFrame.style.height = height;
+        layout.style.height = height;
+        window.scrollTo(window.scrollX, winY);
     }
 };
 
