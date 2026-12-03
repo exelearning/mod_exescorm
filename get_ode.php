@@ -124,11 +124,10 @@ $response = [
 // Send it. The package is streamed: holding it in memory fails with large packages.
 $package = $file->get_content_file_handle();
 if ($package !== false) {
+    // Output buffers would collect the whole response in memory, and zlib compression
+    // would make Content-Length wrong: Moodle's helper turns both off.
+    disable_output_buffering();
     header('Content-Length: ' . ode_response::content_length($response, $file->get_filesize()));
-    // Output buffers would collect the whole response in memory.
-    while (ob_get_level() > 0) {
-        ob_end_flush();
-    }
     $out = fopen('php://output', 'wb');
     ode_response::send($response, $package, $out);
     fclose($out);
