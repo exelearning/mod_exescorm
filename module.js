@@ -1016,24 +1016,118 @@ M.mod_exescorm.connectPrereqCallback = {
 
 };
 
+// Height the iframe is shrunk to for measuring. Content that fills whatever viewport it gets (framesets,
+// players with html, body { height: 100% }, PDF or media) is shown at this height instead of collapsing.
+var EXESCORM_MIN_HEIGHT = 350;
+// How long, after a measure that did not change the height, mutations are taken as caused by the measure.
+var EXESCORM_QUIET_MS = 200;
+
+var exescorm_resize_state = {
+    frameRequest: 0,
+    quietUntil: 0,
+    trailTimer: 0,
+    trailing: false,
+    skipTrail: false
+};
+
+/**
+ * Remembers the scroll position of every scrolled ancestor of the iframe: the root element (window),
+ * #exescormpage in fullscreen mode, #page.drawers in Moodle 4.x, #exescorm_content on iOS...
+ * Shrinking the iframe can clamp them.
+ *
+ * @param {Element} element
+ * @returns {Array}
+ */
+var exescorm_save_scroll = function(element) {
+    const saved = [];
+    for (let node = element.parentElement; node; node = node.parentElement) {
+        if (node.scrollTop > 0) {
+            saved.push([node, node.scrollTop]);
+        }
+    }
+    return saved;
+};
+
+/**
+ * Puts back the positions that changed. 'instant' overrides Bootstrap 5's smooth scroll-behavior on :root,
+ * and nothing is scrolled when nothing moved, so touch momentum scrolling is not interrupted.
+ *
+ * @param {Array} saved
+ */
+var exescorm_restore_scroll = function(saved) {
+    saved.forEach(function(item) {
+        if (item[0].scrollTop !== item[1]) {
+            item[0].scrollTo({left: item[0].scrollLeft, top: item[1], behavior: 'instant'});
+        }
+    });
+};
+
+/**
+ * Fits the iframe and container height to the iframe's content.
+ */
+var exescorm_fit_iframe = function() {
+    const state = exescorm_resize_state;
+    const isTrail = state.trailing;
+    state.frameRequest = 0;
+    state.trailing = false;
+    const iFrame = document.querySelector('#exescorm_object');
+    const layout = document.querySelector('#exescorm_layout');
+    // contentDocument is null for documents from another domain.
+    const doc = iFrame && iFrame.contentDocument;
+    // Skip the blank document shown while each SCO loads.
+    if (!doc || !doc.body || !layout || doc.readyState !== 'complete' || doc.URL === 'about:blank') {
+        return;
+    }
+    const saved = exescorm_save_scroll(iFrame);
+    const previous = iFrame.style.height;
+    // Shrink first so content sized with vh units (sticky footers) cannot feed back into the measure.
+    iFrame.style.height = EXESCORM_MIN_HEIGHT + 'px';
+    const height = (Math.max(doc.documentElement.scrollHeight, EXESCORM_MIN_HEIGHT) + 50) + 'px';
+    iFrame.style.height = height;
+    layout.style.height = height;
+    exescorm_restore_scroll(saved);
+    if (height !== previous) {
+        state.quietUntil = 0;
+        return;
+    }
+    // Shrinking to measure fires resize events inside the content, and their handlers may change the DOM:
+    // take the mutations that follow as caused by the measure, or they would set off a new one each frame.
+    state.quietUntil = performance.now() + EXESCORM_QUIET_MS;
+    if (isTrail) {
+        state.skipTrail = true;
+    }
+};
+
 /**
  * Resizes iFrame and container height to iframes body size.
  * This function is declared on windows namespace so iframe onload event can find it.
- *  Used as mutation observer callback.
- *
+ * All the calls of a frame are grouped into a single measure.
  */
 var exescorm_resize = function() {
-    let iFrame = document.querySelector('#exescorm_object');
-    let layout = document.querySelector('#exescorm_layout');
-    if (iFrame && iFrame.contentWindow.document.body && layout) {
-        // Remember the scroll position: shrinking the iframe can clamp it.
-        const winY = window.scrollY;
-        // Shrink first so content sized with vh units (sticky footers) cannot feed back into the measure.
-        iFrame.style.height = '0px';
-        const height = (iFrame.contentWindow.document.documentElement.scrollHeight + 50) + 'px';
-        iFrame.style.height = height;
-        layout.style.height = height;
-        window.scrollTo(window.scrollX, winY);
+    if (!exescorm_resize_state.frameRequest) {
+        exescorm_resize_state.frameRequest = window.requestAnimationFrame(exescorm_fit_iframe);
+    }
+};
+
+/**
+ * Mutation observer callback.
+ */
+var exescorm_content_mutation = function() {
+    const state = exescorm_resize_state;
+    const now = performance.now();
+    if (now >= state.quietUntil) {
+        state.skipTrail = false;
+        exescorm_resize();
+        return;
+    }
+    // Maybe caused by the last measure: measure once more when quiet, so a real change made meanwhile (the end
+    // of an animation) is not missed. If that measure changes nothing either, the next ones are not repeated.
+    if (!state.trailTimer && !state.skipTrail) {
+        state.trailTimer = window.setTimeout(function() {
+            state.trailTimer = 0;
+            state.trailing = true;
+            exescorm_resize();
+        }, state.quietUntil - now);
     }
 };
 
@@ -1043,10 +1137,14 @@ var exescorm_resize = function() {
  * @param {Element} iFrame
  */
 var exescorm_iframe_onload = function(iFrame) {
-    exescorm_resize([], null);
+    exescorm_resize();
+    const doc = iFrame.contentDocument;
+    if (!doc || !doc.body) {
+        return; // Document from another domain: its height cannot be read.
+    }
     // Set a mutation observer, so we can adapt to changes from iFrame's javascript (such
     // as tab clicks o hide/show sections).
     const config = {attributes: true, childList: true, subtree: true};
-    const observer = new MutationObserver(exescorm_resize);
-    observer.observe(iFrame.contentWindow.document.body, config);
+    const observer = new MutationObserver(exescorm_content_mutation);
+    observer.observe(doc.body, config);
 };
