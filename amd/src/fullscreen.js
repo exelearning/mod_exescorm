@@ -29,6 +29,23 @@ define([
         'core/templates'
     ], function($, Str, Ajax, Templates) {
         "use strict";
+
+        /**
+         * In fullscreen the viewer fills the screen even when the content is short: the iframe is at least as
+         * tall as the space below the top strip. Taller content keeps growing and scrolls. The value goes in a
+         * CSS variable, so it also applies to the iframe that replaces this one when the learner opens another SCO.
+         */
+        const fitFullscreenMinHeight = function() {
+            let page = document.getElementById('exescormpage');
+            let iframe = document.getElementById('exescorm_object');
+            if (!page.classList.contains('fullscreen') || !iframe) {
+                page.style.removeProperty('--exescorm-fullscreen-min-height');
+                return;
+            }
+            let top = iframe.getBoundingClientRect().top - page.getBoundingClientRect().top + page.scrollTop;
+            page.style.setProperty('--exescorm-fullscreen-min-height', (page.clientHeight - top) + 'px');
+        };
+
         /**
          * @constructor
          */
@@ -38,6 +55,7 @@ define([
              document.addEventListener('mozfullscreenchange', this.changeFullScreen, false);
              document.addEventListener('MSFullscreenChange', this.changeFullScreen, false);
              document.addEventListener('webkitfullscreenchange', this.changeFullScreen, false);
+             window.addEventListener('resize', fitFullscreenMinHeight);
         }
 
         Fullscreen.prototype.changeFullScreen = function(e) {
@@ -51,6 +69,7 @@ define([
                 btnToggle.classList.add('actived');
                 page.classList.add('fullscreen');
             }
+            fitFullscreenMinHeight();
         };
 
         Fullscreen.prototype.toggleFullScreen = function(e) {
