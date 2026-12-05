@@ -396,12 +396,7 @@ M.mod_exescorm.init = function(Y, nav_display, navposition_left, navposition_top
                 exescorm_toc_node.setStyle('width', (maxwidth - 50));
             }
 
-            let layout = document.querySelector('#exescorm_layout');
-            let iFrame = document.querySelector('#exescorm_object');
-            if (iFrame.contentWindow.document.body && layout) {
-                iFrame.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
-                layout.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
-            }
+            exescorm_resize();
         };
 
 
@@ -1021,19 +1016,70 @@ M.mod_exescorm.connectPrereqCallback = {
 
 };
 
+// Height the iframe is shrunk to for measuring. Content that fills whatever viewport it gets (framesets,
+// players with html, body { height: 100% }, PDF or media) is shown at this height instead of collapsing.
+// Content sized with vh units or min-height media queries is laid out for this height when measured.
+var EXESCORM_MIN_HEIGHT = 350;
+
+var exescorm_resize_state = {
+    frameRequest: 0
+};
+
+/**
+ * Fits the iframe and container height to the iframe's content.
+ */
+var exescorm_fit_iframe = function() {
+    exescorm_resize_state.frameRequest = 0;
+    const iFrame = document.querySelector('#exescorm_object');
+    const layout = document.querySelector('#exescorm_layout');
+    // contentDocument is null for documents from another domain.
+    const doc = iFrame && iFrame.contentDocument;
+    // Skip the blank document shown while each SCO loads.
+    if (!doc || !doc.body || !layout || doc.readyState !== 'complete' || doc.URL === 'about:blank') {
+        return;
+    }
+    // Keep the page height while the iframe is shrunk, so the page scroll is not clamped.
+    const holder = iFrame.parentElement;
+    const holderMinHeight = holder.style.minHeight;
+    holder.style.minHeight = holder.offsetHeight + 'px';
+    // Shrink first so content sized with vh units (sticky footers) cannot feed back into the measure.
+    iFrame.style.height = EXESCORM_MIN_HEIGHT + 'px';
+    const height = (Math.max(doc.documentElement.scrollHeight, EXESCORM_MIN_HEIGHT) + 50) + 'px';
+    iFrame.style.height = height;
+    layout.style.height = height;
+    holder.style.minHeight = holderMinHeight;
+};
+
 /**
  * Resizes iFrame and container height to iframes body size.
  * This function is declared on windows namespace so iframe onload event can find it.
- *  Used as mutation observer callback.
- *
+ * All the calls of a frame are grouped into a single measure.
  */
 var exescorm_resize = function() {
-    let iFrame = document.querySelector('#exescorm_object');
-    let layout = document.querySelector('#exescorm_layout');
-    if (iFrame.contentWindow.document.body && layout) {
-        iFrame.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
-        layout.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
+    if (!exescorm_resize_state.frameRequest) {
+        exescorm_resize_state.frameRequest = window.requestAnimationFrame(exescorm_fit_iframe);
     }
+};
+
+/**
+ * Shrinking the iframe to measure it makes the browser fire a resize event inside the content even when its
+ * final size has not changed. Stop those events before the content handlers get them: a handler that changes
+ * the DOM would set off a new measure, and so on endlessly.
+ *
+ * @param {Window} contentWindow
+ */
+var exescorm_mute_measure_resizes = function(contentWindow) {
+    let width = contentWindow.innerWidth;
+    let height = contentWindow.innerHeight;
+    // Capture listeners on the window run before the bubbling ones, which is how content handlers are added.
+    contentWindow.addEventListener('resize', function(event) {
+        if (contentWindow.innerWidth === width && contentWindow.innerHeight === height) {
+            event.stopImmediatePropagation();
+            return;
+        }
+        width = contentWindow.innerWidth;
+        height = contentWindow.innerHeight;
+    }, true);
 };
 
 /**
@@ -1042,10 +1088,16 @@ var exescorm_resize = function() {
  * @param {Element} iFrame
  */
 var exescorm_iframe_onload = function(iFrame) {
-    exescorm_resize([], null);
+    exescorm_resize();
+    const doc = iFrame.contentDocument;
+    if (!doc || !doc.body) {
+        return; // Document from another domain: its height cannot be read.
+    }
     // Set a mutation observer, so we can adapt to changes from iFrame's javascript (such
     // as tab clicks o hide/show sections).
+    exescorm_mute_measure_resizes(iFrame.contentWindow);
     const config = {attributes: true, childList: true, subtree: true};
-    const observer = new MutationObserver(exescorm_resize);
-    observer.observe(iFrame.contentWindow.document.body, config);
+    new MutationObserver(exescorm_resize).observe(doc.body, config);
+    // Changes in size without DOM mutations: images and web fonts that finish loading, CSS transitions...
+    new iFrame.contentWindow.ResizeObserver(exescorm_resize).observe(doc.documentElement);
 };
