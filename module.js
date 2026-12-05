@@ -1018,58 +1018,18 @@ M.mod_exescorm.connectPrereqCallback = {
 
 // Height the iframe is shrunk to for measuring. Content that fills whatever viewport it gets (framesets,
 // players with html, body { height: 100% }, PDF or media) is shown at this height instead of collapsing.
+// Content sized with vh units or min-height media queries is laid out for this height when measured.
 var EXESCORM_MIN_HEIGHT = 350;
-// How long, after a measure that did not change the height, mutations are taken as caused by the measure.
-var EXESCORM_QUIET_MS = 200;
 
 var exescorm_resize_state = {
-    frameRequest: 0,
-    quietUntil: 0,
-    trailTimer: 0,
-    trailing: false,
-    skipTrail: false
-};
-
-/**
- * Remembers the scroll position of every scrolled ancestor of the iframe: the root element (window),
- * #exescormpage in fullscreen mode, #page.drawers in Moodle 4.x, #exescorm_content on iOS...
- * Shrinking the iframe can clamp them.
- *
- * @param {Element} element
- * @returns {Array}
- */
-var exescorm_save_scroll = function(element) {
-    const saved = [];
-    for (let node = element.parentElement; node; node = node.parentElement) {
-        if (node.scrollTop > 0) {
-            saved.push([node, node.scrollTop]);
-        }
-    }
-    return saved;
-};
-
-/**
- * Puts back the positions that changed. 'instant' overrides Bootstrap 5's smooth scroll-behavior on :root,
- * and nothing is scrolled when nothing moved, so touch momentum scrolling is not interrupted.
- *
- * @param {Array} saved
- */
-var exescorm_restore_scroll = function(saved) {
-    saved.forEach(function(item) {
-        if (item[0].scrollTop !== item[1]) {
-            item[0].scrollTo({left: item[0].scrollLeft, top: item[1], behavior: 'instant'});
-        }
-    });
+    frameRequest: 0
 };
 
 /**
  * Fits the iframe and container height to the iframe's content.
  */
 var exescorm_fit_iframe = function() {
-    const state = exescorm_resize_state;
-    const isTrail = state.trailing;
-    state.frameRequest = 0;
-    state.trailing = false;
+    exescorm_resize_state.frameRequest = 0;
     const iFrame = document.querySelector('#exescorm_object');
     const layout = document.querySelector('#exescorm_layout');
     // contentDocument is null for documents from another domain.
@@ -1078,24 +1038,16 @@ var exescorm_fit_iframe = function() {
     if (!doc || !doc.body || !layout || doc.readyState !== 'complete' || doc.URL === 'about:blank') {
         return;
     }
-    const saved = exescorm_save_scroll(iFrame);
-    const previous = iFrame.style.height;
+    // Keep the page height while the iframe is shrunk, so the page scroll is not clamped.
+    const holder = iFrame.parentElement;
+    const holderMinHeight = holder.style.minHeight;
+    holder.style.minHeight = holder.offsetHeight + 'px';
     // Shrink first so content sized with vh units (sticky footers) cannot feed back into the measure.
     iFrame.style.height = EXESCORM_MIN_HEIGHT + 'px';
     const height = (Math.max(doc.documentElement.scrollHeight, EXESCORM_MIN_HEIGHT) + 50) + 'px';
     iFrame.style.height = height;
     layout.style.height = height;
-    exescorm_restore_scroll(saved);
-    if (height !== previous) {
-        state.quietUntil = 0;
-        return;
-    }
-    // Shrinking to measure fires resize events inside the content, and their handlers may change the DOM:
-    // take the mutations that follow as caused by the measure, or they would set off a new one each frame.
-    state.quietUntil = performance.now() + EXESCORM_QUIET_MS;
-    if (isTrail) {
-        state.skipTrail = true;
-    }
+    holder.style.minHeight = holderMinHeight;
 };
 
 /**
@@ -1110,25 +1062,24 @@ var exescorm_resize = function() {
 };
 
 /**
- * Mutation observer callback.
+ * Shrinking the iframe to measure it makes the browser fire a resize event inside the content even when its
+ * final size has not changed. Stop those events before the content handlers get them: a handler that changes
+ * the DOM would set off a new measure, and so on endlessly.
+ *
+ * @param {Window} contentWindow
  */
-var exescorm_content_mutation = function() {
-    const state = exescorm_resize_state;
-    const now = performance.now();
-    if (now >= state.quietUntil) {
-        state.skipTrail = false;
-        exescorm_resize();
-        return;
-    }
-    // Maybe caused by the last measure: measure once more when quiet, so a real change made meanwhile (the end
-    // of an animation) is not missed. If that measure changes nothing either, the next ones are not repeated.
-    if (!state.trailTimer && !state.skipTrail) {
-        state.trailTimer = window.setTimeout(function() {
-            state.trailTimer = 0;
-            state.trailing = true;
-            exescorm_resize();
-        }, state.quietUntil - now);
-    }
+var exescorm_mute_measure_resizes = function(contentWindow) {
+    let width = contentWindow.innerWidth;
+    let height = contentWindow.innerHeight;
+    // Capture listeners on the window run before the bubbling ones, which is how content handlers are added.
+    contentWindow.addEventListener('resize', function(event) {
+        if (contentWindow.innerWidth === width && contentWindow.innerHeight === height) {
+            event.stopImmediatePropagation();
+            return;
+        }
+        width = contentWindow.innerWidth;
+        height = contentWindow.innerHeight;
+    }, true);
 };
 
 /**
@@ -1144,7 +1095,9 @@ var exescorm_iframe_onload = function(iFrame) {
     }
     // Set a mutation observer, so we can adapt to changes from iFrame's javascript (such
     // as tab clicks o hide/show sections).
+    exescorm_mute_measure_resizes(iFrame.contentWindow);
     const config = {attributes: true, childList: true, subtree: true};
-    const observer = new MutationObserver(exescorm_content_mutation);
-    observer.observe(doc.body, config);
+    new MutationObserver(exescorm_resize).observe(doc.body, config);
+    // Changes in size without DOM mutations: images and web fonts that finish loading, CSS transitions...
+    new iFrame.contentWindow.ResizeObserver(exescorm_resize).observe(doc.documentElement);
 };
