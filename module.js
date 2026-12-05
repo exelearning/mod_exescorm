@@ -396,12 +396,7 @@ M.mod_exescorm.init = function(Y, nav_display, navposition_left, navposition_top
                 exescorm_toc_node.setStyle('width', (maxwidth - 50));
             }
 
-            let layout = document.querySelector('#exescorm_layout');
-            let iFrame = document.querySelector('#exescorm_object');
-            if (iFrame.contentWindow.document.body && layout) {
-                iFrame.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
-                layout.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
-            }
+            exescorm_resize();
         };
 
 
@@ -1021,18 +1016,104 @@ M.mod_exescorm.connectPrereqCallback = {
 
 };
 
+// Height the iframe is shrunk to for measuring. Content that fills whatever viewport it gets (framesets,
+// players with html, body { height: 100% }, PDF or media) is shown at this height instead of collapsing.
+// Content sized with vh units or min-height media queries is laid out for this height when measured.
+var EXESCORM_MIN_HEIGHT = 350;
+
+// Minimum time between two measures set off by DOM mutations (animations, timers).
+var EXESCORM_MUTATION_INTERVAL = 150;
+
+var exescorm_resize_state = {
+    frameRequest: 0,
+    lastMutationMeasure: -Infinity,
+    mutationTimer: 0
+};
+
 /**
- * Resizes iFrame and container height to iframes body size.
+ * Fits the iframe height to the iframe's content.
+ */
+var exescorm_fit_iframe = function() {
+    exescorm_resize_state.frameRequest = 0;
+    const iFrame = document.querySelector('#exescorm_object');
+    // contentDocument is null for documents from another domain.
+    const doc = iFrame && iFrame.contentDocument;
+    // Skip the blank document shown while each SCO loads.
+    if (!doc || !doc.body || doc.readyState !== 'complete' || doc.URL === 'about:blank') {
+        return;
+    }
+    const root = doc.documentElement;
+    // Keep the page height while the iframe is shrunk, so the page scroll is not clamped.
+    const holder = iFrame.parentElement;
+    const holderMinHeight = holder.style.minHeight;
+    holder.style.minHeight = holder.offsetHeight + 'px';
+    // The shrunk content would get a vertical scrollbar and be measured narrower than it is shown.
+    const overflow = root.style.overflow;
+    root.style.overflow = 'hidden';
+    // Shrink first so content sized with vh units (sticky footers) cannot feed back into the measure.
+    iFrame.style.height = EXESCORM_MIN_HEIGHT + 'px';
+    iFrame.style.height = (Math.max(root.scrollHeight, EXESCORM_MIN_HEIGHT) + 50) + 'px';
+    root.style.overflow = overflow;
+    // Content sized with vh units may be taller at the final height (height: 50vh): grow once to fit it.
+    // Every measure starts again from the shrunk iframe, so this cannot grow endlessly.
+    const shown = root.scrollHeight;
+    if (shown > iFrame.clientHeight) {
+        iFrame.style.height = shown + 'px';
+    }
+    holder.style.minHeight = holderMinHeight;
+};
+
+/**
+ * Schedules exescorm_fit_iframe for the next animation frame; calls within a frame are coalesced.
  * This function is declared on windows namespace so iframe onload event can find it.
- *  Used as mutation observer callback.
- *
  */
 var exescorm_resize = function() {
-    let iFrame = document.querySelector('#exescorm_object');
-    let layout = document.querySelector('#exescorm_layout');
-    if (iFrame.contentWindow.document.body && layout) {
-        iFrame.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
-        layout.style.height = (iFrame.contentWindow.document.body.scrollHeight + 50) + 'px';
+    if (!exescorm_resize_state.frameRequest) {
+        exescorm_resize_state.frameRequest = window.requestAnimationFrame(exescorm_fit_iframe);
+    }
+};
+
+/**
+ * Shrinking the iframe to measure it makes the browser fire a resize event inside the content even when its
+ * final size has not changed. Stop those events before the content handlers get them: a handler that changes
+ * the DOM would set off a new measure, and so on endlessly.
+ *
+ * @param {Window} contentWindow
+ */
+var exescorm_mute_measure_resizes = function(contentWindow) {
+    let width = contentWindow.innerWidth;
+    let height = contentWindow.innerHeight;
+    // Capture listeners on the window run before the bubbling ones, which is how content handlers are added.
+    contentWindow.addEventListener('resize', function(event) {
+        // Events dispatched by the content scripts (players, sliders, charts) are not stopped.
+        if (event.isTrusted && contentWindow.innerWidth === width && contentWindow.innerHeight === height) {
+            event.stopImmediatePropagation();
+            return;
+        }
+        width = contentWindow.innerWidth;
+        height = contentWindow.innerHeight;
+    }, true);
+};
+
+/**
+ * Measures after DOM mutations at most once every EXESCORM_MUTATION_INTERVAL: the first one at once, the
+ * ones that follow grouped into a later measure, so no change is missed. Size changes seen by the
+ * ResizeObserver are still measured every frame.
+ * This also bounds the measures when a content resize handler that changes the DOM runs before
+ * exescorm_mute_measure_resizes (listener order on window is not the same in every engine).
+ */
+var exescorm_on_mutation = function() {
+    const state = exescorm_resize_state;
+    const wait = state.lastMutationMeasure + EXESCORM_MUTATION_INTERVAL - performance.now();
+    if (wait <= 0) {
+        state.lastMutationMeasure = performance.now();
+        exescorm_resize();
+    } else if (!state.mutationTimer) {
+        state.mutationTimer = setTimeout(function() {
+            state.mutationTimer = 0;
+            state.lastMutationMeasure = performance.now();
+            exescorm_resize();
+        }, wait);
     }
 };
 
@@ -1042,10 +1123,18 @@ var exescorm_resize = function() {
  * @param {Element} iFrame
  */
 var exescorm_iframe_onload = function(iFrame) {
-    exescorm_resize([], null);
+    exescorm_resize();
+    const doc = iFrame.contentDocument;
+    if (!doc || !doc.body) {
+        return; // Document from another domain: its height cannot be read.
+    }
     // Set a mutation observer, so we can adapt to changes from iFrame's javascript (such
     // as tab clicks o hide/show sections).
+    exescorm_mute_measure_resizes(iFrame.contentWindow);
     const config = {attributes: true, childList: true, subtree: true};
-    const observer = new MutationObserver(exescorm_resize);
-    observer.observe(iFrame.contentWindow.document.body, config);
+    new MutationObserver(exescorm_on_mutation).observe(doc.body, config);
+    // Changes in size without DOM mutations: images and web fonts that finish loading, CSS transitions...
+    new iFrame.contentWindow.ResizeObserver(exescorm_resize).observe(doc.documentElement);
+    // ...which the ResizeObserver misses when the content keeps html at the viewport height (height: 100%).
+    doc.addEventListener('load', exescorm_resize, true);
 };
