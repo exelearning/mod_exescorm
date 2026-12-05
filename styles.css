@@ -59,6 +59,12 @@
     overflow-y: auto;
 }
 
+/* Set by amd/src/fullscreen.js: the screen height below the top strip. Block, so the line box adds no space below. */
+#page-mod-exescorm-player #exescormpage.fullscreen #exescorm_object {
+    min-height: var(--exescorm-fullscreen-min-height, 350px);
+    display: block;
+}
+
 #page-mod-exescorm-player #exescormpage.fullscreen div#exescorm_navpanel{
     position: fixed;
     bottom: 0;
